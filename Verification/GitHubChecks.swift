@@ -119,6 +119,28 @@ private final class GitServer {
         let local = NetworkGraph(items:[open,other])
         let seed = NetworkGraph(items:[Vertex(kind:.concept,title:"已有资料",root:true)])
         service.graph = try LogicDocument(seed,focus:nil,scope:.library).markdown()
+        let guestReader = GHUser(login:"",id:0)
+        var rawCalls = 0
+        let limited: GHTransport = { req in
+            if req.url?.host == "api.github.com" { return (403, Data()) }
+            guard req.url?.absoluteString == "https://raw.githubusercontent.com/" + HubKind.nodes.upstream + "/refs/heads/main/Library/Graph.md",
+                  req.httpMethod == "GET",req.value(forHTTPHeaderField:"Authorization") == nil else {
+                throw ZError("unexpected anonymous request")
+            }
+            rawCalls += 1
+            return (200,Data(service.graph.utf8))
+        }
+        let anon = GitHubAPI(user:guestReader,token:"",send:limited)
+        let publicDoc = try await anon.downloadOfficialGraph()
+        check(publicDoc.nodes == seed.items && rawCalls == 1,"public Markdown fallback on anonymous rate limit")
+        await denied("authenticated requests never fall back to unauthenticated content") {
+            _ = try await GitHubAPI(user:guest,token:value,send:limited).downloadOfficialGraph()
+        }
+        check(rawCalls == 1,"no token sent to raw file host")
+        let savedGraph = service.graph
+        service.graph = "this is not a graph"
+        await denied("bad public Markdown rejected") { _ = try await anon.downloadOfficialGraph() }
+        service.graph = savedGraph
         let contribution = try await api.planNodes(two,local:local,selection:open.id,pr:true,title:"提交单个节点")
         let content = contribution.files[GitHubConfig.graphPath]!
         check(!content.contains("personal-123") && content.contains("公开节点") && content.contains("已有资料"),"no unrelated local notes in selected PR")
