@@ -75,11 +75,14 @@ final class GitHubModel: ObservableObject {
     func download(_ personal: Bool) {
         start("正在读取节点仓库…") {
             let api = self.service ?? GitHubAPI.publicReader()
-            let repo: GHRepo
-            if personal,let target = self.remotes[.nodes] { repo = target.personal }
-            else { repo = try await api.official(.nodes) }
-            self.pendingImport = try await api.download(repo)
-            self.note = "已读取 "+repo.full_name
+            if personal {
+                guard let target = self.remotes[.nodes] else { throw ZError("请先检查个人节点仓库。") }
+                self.pendingImport = try await api.download(target.personal)
+                self.note = "已读取 "+target.personal.full_name
+            } else {
+                self.pendingImport = try await api.downloadOfficialGraph()
+                self.note = "已读取 "+HubKind.nodes.upstream
+            }
         }
     }
     func previewNodes(_ graph: NetworkGraph,selection: String?,pr: Bool,title: String) {

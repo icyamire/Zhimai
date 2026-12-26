@@ -1,8 +1,8 @@
 import Foundation
 
 enum GitHubConfig {
-    // 发布前在此填写 GitHub OAuth App 的公开 Client ID。不要存放 secret 或访问令牌。
-    static let clientID = ""
+    // Zhimai iPad by icyamire 的公开 Client ID。切勿在源码中放入 Client Secret 或访问令牌。
+    static let clientID = "Ov23liCdAZ27tDyaoaur"
     static let owner = "icyamire"
     static let ownerID = 235409816
     static let graphPath = "Library/Graph.md"

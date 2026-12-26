@@ -2,7 +2,7 @@
 enum SourceIndex {
     static let excerpts: [String:String] = [
         "Studio.swift · ReaderView": #"""
-// Studio.swift   L165
+// Studio.swift   L166
     private var descendants: [BranchRow] {
         graph.walk(item.id).dropFirst().filter { $0.depth <= depth }.map { BranchRow(node:$0.node,depth:$0.depth) }
     }
@@ -249,6 +249,59 @@ enum SourceIndex {
             try Task.checkCancellation()
             if let result = try parser.event(line) { return result }
     // 后续内容见原文件
+"""#,
+        "GitHubAPI.swift · GitHubAPI.prepare": #"""
+// GitHubAPI.swift   L106
+    func prepare(_ kind: HubKind) async throws -> GHRemote {
+        guard user.id > 0 else { throw ZError("请先登录 GitHub。") }
+        let original = try await official(kind)
+        if user.maintainer { return GHRemote(kind:kind,upstream:original,personal:original) }
+        let target = user.login+"/"+kind.rawValue
+        if let fork = try await lookup(target) {
+            try fork.validate(kind,user:user,upstream:original)
+            return GHRemote(kind:kind,upstream:original,personal:fork)
+        }
+        // GitHub 异步分叉，只有重新读取到正确的上游 ID 才视为就绪。
+        let _: GHRepo = try await call("/repos/\(kind.upstream)/forks","POST",["default_branch_only":true])
+        for _ in 0..<15 {
+            try await pause()
+            if let fork = try await lookup(target) {
+                try fork.validate(kind,user:user,upstream:original)
+                return GHRemote(kind:kind,upstream:original,personal:fork)
+            }
+        }
+        throw ZError("GitHub 正在准备 \(target)，请稍后点“重新检查”。")
+    }
+"""#,
+        "GitHubAPI.swift · GitHubAPI.publish": #"""
+// GitHubAPI.swift   L237
+    func publish(_ plan: GHPlan) async throws -> GHReceipt {
+        let personal = plan.target.personal, upstream = plan.target.upstream, kind = plan.target.kind
+        guard !plan.title.tidy.isEmpty,plan.title.count <= 140 else { throw ZError("请填写 1 至 140 字的提交标题。") }
+        try PublishFiles.validate(plan.files,kind:kind,installing:false)
+        let now = try await official(kind)
+        let own = user.maintainer ? now : try await repo(personal.full_name)
+        try own.validate(kind,user:user,upstream:user.maintainer ? nil : now)
+        guard now.id == upstream.id, own.id == personal.id, now.default_branch == upstream.default_branch,
+              own.default_branch == personal.default_branch,try await head(plan.repo) == plan.base.head else {
+            throw ZError("预览后仓库或分支已变更，请重新预览。")
+        }
+        let sha = try await commit(plan.files,title:plan.title,base:plan.base,repo:personal)
+        if !plan.pr {
+            try await advance(personal,to:sha,base:plan.base)
+            return GHReceipt(label:"查看提交",url:personal.url.appendingPathComponent("commit/"+sha))
+        }
+        let branch = "zhimai/"+fresh()
+        let _: Ref = try await call("/repos/\(personal.full_name)/git/refs","POST",["ref":"refs/heads/"+branch,"sha":sha])
+        do {
+            let pull: GHPull = try await call("/repos/\(kind.upstream)/pulls","POST",
+                ["title":plan.title,"body":"通过知脉提交 · "+kind.title+"\n\n基于 "+String(plan.base.head.prefix(12))+"，请维护者审核。",
+                 "head":user.login+":"+branch,"base":upstream.default_branch,"maintainer_can_modify":false])
+            return GHReceipt(label:"查看合并请求 #\(pull.number)",url:upstream.url.appendingPathComponent("pull/\(pull.number)"))
+        } catch {
+            throw ZError("分支已创建于 \(personal.full_name) · \(branch)。PR 状态未确认。请先到 GitHub 查看，避免重复提交。")
+        }
+    }
 """#,
         "Graph.swift · Timeline.record": #"""
 // Graph.swift   L160

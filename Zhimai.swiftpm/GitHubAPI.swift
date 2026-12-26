@@ -148,6 +148,9 @@ struct GitHubAPI {
     func graph(_ r: GHRepo,at base: GHBase) async throws -> LogicDocument {
         guard let sha = base.files[GitHubConfig.graphPath] else { throw ZError("此仓库缺少 Library/Graph.md。") }
         let text = try await read(r,sha)
+        return try Self.checkedGraph(text)
+    }
+    private static func checkedGraph(_ text: String) throws -> LogicDocument {
         let doc = try LogicDocument.parse(text,format:.markdown)
         guard doc.external.isEmpty else { throw ZError("远端全库有缺失的节点。") }
         return doc
@@ -155,6 +158,27 @@ struct GitHubAPI {
     func download(_ r: GHRepo) async throws -> LogicDocument {
         let base = try await snapshot(r)
         return try await graph(r,at:base)
+    }
+    func downloadOfficialGraph() async throws -> LogicDocument {
+        do {
+            let origin = try await official(.nodes)
+            return try await download(origin)
+        } catch let failure as GHFailure where token.isEmpty && [403,429].contains(failure.status) {
+            // 匿名 API 请求可能受共享网络的频率限制。备用路径只读取固定上游的公开文本。
+            try Task.checkCancellation()
+            let location = "https://raw.githubusercontent.com/" + HubKind.nodes.upstream +
+                "/refs/heads/main/" + GitHubConfig.graphPath
+            guard let url = URL(string:location), url.host == "raw.githubusercontent.com" else {
+                throw ZError("公开图谱地址无效。")
+            }
+            var request = URLRequest(url:url)
+            request.setValue("Zhimai-iPad",forHTTPHeaderField:"User-Agent")
+            guard let (code,data) = try? await send(request), code == 200,
+                  let text = String(data:data,encoding:.utf8) else {
+                throw ZError("暂时无法读取公开课程。可登录后重试，或从文件导入 Zhimai-Nodes/Library/Graph.md。")
+            }
+            return try Self.checkedGraph(text)
+        }
     }
 
     func planNodes(_ remote: GHRemote,local: NetworkGraph,selection: String?,pr: Bool,title: String) async throws -> GHPlan {
