@@ -12,7 +12,7 @@
 
 本仓库包含 Swift Playground 应用项目 **Zhimai.swiftpm**。使用 iPadOS 18 或更高版本。下载并解压软件仓库，在“文件”里轻点项目包，用苹果 Swift Playground 打开后按 ▶。无需安装其他依赖。已有图谱建议先导出本地备份。
 
-首次启动可以新建自己的节点，或在侧栏的 **GitHub · 同步与贡献** 中读取上游公开图谱，无需登录。离线时可导入节点仓库的 **Library/Graph.md**。本机知识库和历史独立存放，安装软件更新不会自动把本机资料发送到 GitHub。
+首次启动可以新建自己的节点，或在侧栏的 **GitHub · 同步与贡献** 中读取上游公开图谱，无需登录。匿名 API 访问受限时会尝试直接读取上游 main 分支的公开 Markdown，仍需在本机确认导入。离线时可导入节点仓库的 **Library/Graph.md**。本机知识库和历史独立存放，安装软件更新不会自动把本机资料发送到 GitHub。
 
 ## 登录与分叉
 
@@ -22,13 +22,13 @@
 4. 在“软件”中选择本机 Swift 文件、已保存的工程包，或直接读取远端文件编辑。可以推到自己软件仓库的默认分支，也可以选择向上游提 PR。
 5. 无需先上传个人全库。使用“仅当前节点及下层”可以独立贡献选区。程序以最新上游提交为父提交，在自己的仓库创建新分支并向对应上游提 PR。两个仓库各自审核。
 
-## 首次配置官方登录
+## GitHub 授权
 
-若配置文件中没有公开 Client ID，维护者在 [GitHub OAuth Apps](https://github.com/settings/applications/new) 创建应用，名称可用 Zhimai iPad，主页填 https://github.com/icyamire/Zhimai ，回调地址可填 https://github.com/icyamire/Zhimai 。启用 **Device Flow**。应用实际使用设备代码流程，不监听回调地址。
+本仓库已配置 **Zhimai iPad by icyamire** 的公开 Client ID，普通用户直接点登录即可。请在 [GitHub 设备授权页](https://github.com/login/device) 核对应用名称，输入自己刚在知脉发起登录时看到的代码。请勿使用他人提供的设备代码。
 
-只填公开 Client ID。可以在第一次运行时填写，也可以写入 **GitHubConfig.swift** 的 `clientID`。发布包的首次发布入口会在上传的软件配置中填入本次使用的 Client ID。**不要生成或提交 Client Secret。** 若未给发行版预置 Client ID，运行时需要手动配置一次。授权范围为 `public_repo`，可写入当前账号有权限的公开仓库。
+本程序申请 `public_repo`，可读写账号有权访问的公开仓库。知脉的推送界面只面向这里的两个项目及你的对应 Fork。登录会创建或复用公开 Fork，推送本地笔记或源码需另行确认。令牌到期后请退出并重新授权。需要撤销时可在 [GitHub 应用设置](https://github.com/settings/applications) 中管理。
 
-如使用维护者首次发布包，在登录后打开 **账号 → 选择发布目录**，选中同时包含 **Zhimai** 与 **Zhimai-Nodes** 的上一级目录。核对文件，确认创建两个公开仓库。初始化只使用所选发布文件，不会读取个人知识库。
+如要独立部署到新的上游，修改 **GitHubConfig.swift** 中的维护者账号、数字 ID 和仓库名称，并同步替换仓库链接与贡献说明。用新维护者账号[注册 OAuth App](https://github.com/settings/applications/new)，填写项目主页，开启 **Device Flow**，将公开 Client ID 写入 `clientID`。请勿在代码或仓库中保存 Client Secret、访问令牌或刷新令牌。
 
 ## 验证和许可证
 
