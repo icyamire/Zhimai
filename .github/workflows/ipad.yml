@@ -1,0 +1,136 @@
+name: Zhimai iPad launch check
+'on':
+  push:
+    branches: [ipad-smoke-301]
+permissions:
+  contents: read
+jobs:
+  smoke:
+    runs-on: macos-15
+    timeout-minutes: 16
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Build and verify first launch and relaunch on iPadOS 18
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd Zhimai.swiftpm
+          if [ -d /Applications/Xcode_16.4.app/Contents/Developer ]; then
+            export DEVELOPER_DIR=/Applications/Xcode_16.4.app/Contents/Developer
+          fi
+          xcodebuild -version
+          xcrun swiftc --version
+          tmp=$(mktemp -d)
+          bundle=app.zhimai.personal.graphpad
+          digest=$(shasum -a 256 *.swift | LC_ALL=C sort | shasum -a 256 | awk '{print $1}')
+          echo "App package source digest: $digest"
+          test "$digest" = "8dc940d552db2cd527991cebd52a91905c65018ef1b7d3c7d0f95a1f65a964ec" || { echo "::error::Source files differ from candidate zip"; exit 1; }
+          xcrun simctl list -j devices available > "$tmp/devices.json"
+          udid=$(python3 - "$tmp/devices.json" <<'PY'
+          import sys,json
+          all_devices=json.load(open(sys.argv[1]))["devices"]
+          ipads=[(r,d["name"],d["udid"]) for r,ds in all_devices.items() for d in ds if "iOS-18-" in r and d["name"].startswith("iPad")]
+          if not ipads: sys.exit("No iPadOS 18 iPad in "+str(list(all_devices)))
+          r,name,uid=sorted(ipads)[-1]
+          print(r,name,file=sys.stderr)
+          print(uid)
+          PY
+          )
+          xcrun simctl boot "$udid" || xcrun simctl list devices booted | grep "$udid"
+          trap 'xcrun simctl shutdown "$udid" >/dev/null || true' EXIT
+
+          # Some versions expose AppleProductTypes through Xcode's frameworks only.
+          if (xcodebuild -list -json > "$tmp/schemes.json" 2>"$tmp/schemes.err" && grep -q '"Zhimai"' "$tmp/schemes.json"); then
+            echo "Using the original App Playground scheme"
+            if ! xcodebuild -scheme Zhimai -configuration Debug -destination "platform=iOS Simulator,id=$udid" -derivedDataPath "$tmp/build" build > "$tmp/xcode.log" 2>&1; then
+              grep -E '(error:|warning:|BUILD FAILED)' "$tmp/xcode.log" || tail -70 "$tmp/xcode.log"
+              exit 1
+            fi
+            app="$tmp/build/Build/Products/Debug-iphonesimulator/Zhimai.app"
+          else
+            echo "No command-line playground scheme. Testing exact AppModule sources against the Apple simulator SDK."
+            head -c 1500 "$tmp/schemes.err"
+            contents=$(cd "${DEVELOPER_DIR:-$(xcode-select -p)}/.." && pwd)
+            mf=$(find "$contents" -type d -name 'AppleProductTypes.framework' -print -quit)
+            pf=$(find "$contents" -type d -name 'PackageDescription.framework' -print -quit)
+            if [ -n "$mf" ] && [ -n "$pf" ]; then
+              echo "$mf $pf"
+              if xcrun swiftc -swift-version 5 -package-description-version 5.9 -F "$(dirname "$pf")" -F "$(dirname "$mf")" -framework PackageDescription -framework AppleProductTypes -Xlinker -rpath -Xlinker "$(dirname "$pf")" -Xlinker -rpath -Xlinker "$(dirname "$mf")" Package.swift -o "$tmp/pkg" && "$tmp/pkg" -fileno 1 > "$tmp/app.json"; then
+                python3 - "$tmp/app.json" <<'PY'
+          import json,sys
+          doc=json.load(open(sys.argv[1]))
+          assert not doc.get("errors"),doc
+          print("Xcode manifest evaluated",doc["package"]["name"])
+          PY
+              else
+                echo "::warning::No Xcode CLI manifest evaluation, verifying executable separately."
+              fi
+            fi
+            app="$tmp/Zhimai.app"
+            mkdir "$app"
+            sources=()
+            for f in *.swift; do if [ "$f" != Package.swift ]; then sources+=("$f"); fi; done
+            echo "Compiling ${#sources[@]} source files"
+            sdk=$(xcrun --sdk iphonesimulator --show-sdk-path)
+            xcrun --sdk iphonesimulator swiftc -parse-as-library -swift-version 5 -sdk "$sdk" -module-name AppModule -target "$(uname -m)-apple-ios18.0-simulator" -j 3 "${sources[@]}" -o "$app/Zhimai"
+            python3 - "$app/Info.plist" "$bundle" <<'PY'
+          import sys,plistlib
+          p=dict(CFBundleExecutable="Zhimai",CFBundleName="Zhimai",CFBundleIdentifier=sys.argv[2],CFBundlePackageType="APPL",
+                 CFBundleInfoDictionaryVersion="6.0",CFBundleShortVersionString="3.0.1",CFBundleVersion="4",
+                 MinimumOSVersion="18.0",LSRequiresIPhoneOS=True,UIDeviceFamily=[2],UILaunchScreen={},
+                 UISupportedInterfaceOrientations=["UIInterfaceOrientationPortrait","UIInterfaceOrientationPortraitUpsideDown","UIInterfaceOrientationLandscapeLeft","UIInterfaceOrientationLandscapeRight"])
+          with open(sys.argv[1],"wb") as file: plistlib.dump(p,file)
+          PY
+            codesign --force --sign - "$app"
+          fi
+
+          cat > "$tmp/check.swift" <<'SWIFT'
+          import Foundation
+          import Vision
+          let image = URL(fileURLWithPath:CommandLine.arguments[1])
+          let request = VNRecognizeTextRequest()
+          request.recognitionLevel = .accurate
+          request.recognitionLanguages = ["zh-Hans","en-US"]
+          request.usesLanguageCorrection = false
+          try VNImageRequestHandler(url:image, options:[:]).perform([request])
+          let text = (request.results ?? []).compactMap { $0.topCandidates(1).first?.string }.joined(separator:" ")
+          print("On-screen text",text)
+          let normalized = text.lowercased().filter { !$0.isWhitespace }
+          guard (normalized.contains("github") || normalized.contains("知脉")) &&
+                  ["打开知识库","获取公开课程","节点仓库","从文件导入","全部课程","所有入口","ai建图","没有匹配","markdown"].contains(where: { normalized.contains($0) }) else { exit(1) }
+          SWIFT
+          xcrun --sdk macosx swiftc "$tmp/check.swift" -o "$tmp/verify"
+          xcrun simctl bootstatus "$udid" -b > "$tmp/boot.log"
+          xcrun simctl install "$udid" "$app"
+          data=$(xcrun simctl get_app_container "$udid" "$bundle" data)
+          history="$data/Library/Application Support/Zhimai/Notes/history.json"
+          for pass in 1 2; do
+            echo "Launching pass $pass"
+            line=$(xcrun simctl launch --terminate-running-process "$udid" "$bundle")
+            echo "$line"
+            pid=${line##*: }
+            ready=0
+            for attempt in {1..6}; do
+              sleep 5
+              kill -0 "$pid"
+              if [ ! -s "$history" ]; then continue; fi
+              xcrun simctl io "$udid" screenshot "$tmp/ui-$pass.png"
+              if "$tmp/verify" "$tmp/ui-$pass.png"; then ready=1; break; fi
+            done
+            [ "$ready" -eq 1 ] || { echo "::error::App home screen not confirmed"; exit 1; }
+            sleep 3
+            kill -0 "$pid"
+            python3 - "$history" <<'PY'
+          import json,sys
+          from pathlib import Path
+          p=Path(sys.argv[1])
+          h=json.loads(p.read_bytes())
+          assert len(h["entries"])==1 and h["entries"][0]["id"]==h["current"]
+          assert (p.parent/(h["entries"][0]["file"]+".md")).exists()
+          print("PASS home screen and default library")
+          PY
+            if [ "$pass" -eq 1 ]; then cp "$history" "$tmp/first.json"; else cmp "$history" "$tmp/first.json"; fi
+          done
+          echo "PASS iPad simulator first launch and relaunch"
