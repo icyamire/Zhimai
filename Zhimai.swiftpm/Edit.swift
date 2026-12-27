@@ -164,42 +164,79 @@ struct RulesEditor: View {
         }
     }
 }
+private struct RevisionLabel: View {
+    let revision: Revision
+    let current: Bool
+
+    private var summary: String {
+        let date = revision.created.formatted(date: .abbreviated, time: .standard)
+        return "\(date) · \(revision.graph.items.count) 节点"
+    }
+
+    private var lineage: String {
+        let id = String(revision.id.prefix(7))
+        let parent = String((revision.parent ?? "起点").prefix(7))
+        return "版本 \(id)   ←   \(parent)"
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack {
+                Image(systemName: current ? "checkmark.circle.fill" : "circle")
+                Text(verbatim: revision.note).font(.headline).lineLimit(2)
+            }
+            Text(verbatim: summary).font(.caption)
+            Text(verbatim: lineage)
+                .font(.system(.footnote, design: .monospaced))
+                .foregroundStyle(.secondary)
+        }
+        .padding(.vertical, 4)
+    }
+}
+
 struct HistoryView: View {
     @EnvironmentObject private var store: Workspace
     @Environment(\.dismiss) private var dismiss
     @State private var problem = ""
     @State private var removing = false
+
+    private var revisions: [Revision] { Array(store.timeline.history.reversed()) }
+
+    private var history: some View {
+        Section {
+            Text("选择任意版本还原，继续修改会从该版本分支。修改时间与父版本分别记录，最近 40 次提交保存在本机。")
+                .font(.subheadline).foregroundStyle(.secondary)
+            ForEach(revisions) { revision in
+                Button {
+                    checkout(revision.id)
+                } label: {
+                    RevisionLabel(revision: revision, current: revision.id == store.timeline.current)
+                }
+            }
+        }
+    }
+
     var body: some View {
         NavigationStack {
             List {
-                Section {
-                    Text("选择任意版本还原，继续修改会从该版本分支。修改时间与父版本分别记录，最近 40 次提交保存在本机。")
-                        .font(.subheadline).foregroundStyle(.secondary)
-                    ForEach(store.timeline.history.reversed()) { revision in
-                        Button { checkout(revision.id) } label: {
-                            VStack(alignment:.leading,spacing:6) {
-                                HStack {
-                                    Image(systemName:revision.id == store.timeline.current ? "checkmark.circle.fill" : "circle")
-                                    Text(revision.note).font(.headline).lineLimit(2)
-                                }
-                                Text(revision.created.formatted(date:.abbreviated,time:.standard)+" · \(revision.graph.items.count) 节点").font(.caption)
-                                Text("版本 "+String(revision.id.prefix(7))+"   ←   "+String((revision.parent ?? "起点").prefix(7)))
-                                    .font(.system(.footnote,design:.monospaced)).foregroundStyle(.secondary)
-                            }.padding(.vertical,4)
-                        }
-                    }
-                }
-                Button("压缩历史，仅保留当前图谱",role:.destructive) { removing = true }
+                history
+                Button("压缩历史，仅保留当前图谱", role: .destructive) { removing = true }
             }
             .navigationTitle("版本与分支")
-            .toolbar { ToolbarItem(placement:.cancellationAction) { Button("关闭") { dismiss() } } }
-            .confirmationDialog("清除其他所有本地版本？请先导出备份。",isPresented:$removing,titleVisibility:.visible) {
-                Button("确认清除",role:.destructive) {
-                    do { try store.compact() } catch { problem = error.localizedDescription }
-                }
-            }.problemAlert($problem)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("关闭") { dismiss() } }
+            }
+            .confirmationDialog("清除其他所有本地版本？请先导出备份。", isPresented: $removing, titleVisibility: .visible) {
+                Button("确认清除", role: .destructive) { compactHistory() }
+            }
+            .problemAlert($problem)
         }
     }
+
+    private func compactHistory() {
+        do { try store.compact() } catch { problem = error.localizedDescription }
+    }
+
     private func checkout(_ id: String) {
         do { try store.checkout(id) } catch { problem = error.localizedDescription }
     }

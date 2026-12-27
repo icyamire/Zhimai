@@ -92,43 +92,109 @@ struct GitHubCodePanel: View {
     }
 }
 
+private struct PullRequestSection: View {
+    @EnvironmentObject private var hub: GitHubModel
+    let pr: GHPull
+    let target: GHRemote
+    @Binding var reviewed: Set<String>
+    @Binding var pending: GHPull?
+
+    private var key: String {
+        "\(target.upstream.id)/\(pr.id)/\(pr.head.sha)"
+    }
+
+    private var details: String {
+        let sha = String(pr.head.sha.prefix(9))
+        return "@\(pr.user.login) → \(pr.base.ref) · \(sha)"
+    }
+
+    private var diffURL: URL {
+        target.kind.url.appendingPathComponent("pull/\(pr.number)/files")
+    }
+
+    private var eligible: Bool {
+        guard hub.identityIsOwner, pr.user.id != GitHubConfig.ownerID else { return false }
+        guard pr.base.repo?.id == target.upstream.id, pr.draft != true else { return false }
+        return pr.base.ref == target.upstream.default_branch
+    }
+
+    private var reviewedBinding: Binding<Bool> {
+        let reviewKey = key
+        return Binding(
+            get: { reviewed.contains(reviewKey) },
+            set: { checked in
+                if checked { reviewed.insert(reviewKey) } else { reviewed.remove(reviewKey) }
+            }
+        )
+    }
+
+    var body: some View {
+        Section {
+            Text(verbatim: "#\(pr.number) · \(pr.title)").font(.headline)
+            Text(verbatim: details).font(.caption)
+            Link("查看 GitHub 文件差异", destination: diffURL)
+            if eligible {
+                Toggle("我已核对本次提交的差异", isOn: reviewedBinding)
+                Button("同意并合并") { pending = pr }
+                    .disabled(hub.busy || !reviewed.contains(key))
+            }
+        }
+    }
+}
+
 struct GitHubReviews: View {
     @EnvironmentObject private var hub: GitHubModel
     @State private var kind = HubKind.nodes
     @State private var pending: GHPull?
     @State private var reviewed = Set<String>()
-    var body: some View {
+
+    private var controls: some View {
         Section("待审核的合并请求") {
-            Picker("上游",selection:$kind) {
-                ForEach(HubKind.allCases,id:\.self) { t in Text(t.title).tag(t) }
-            }.pickerStyle(.segmented).disabled(hub.busy)
-                .onChange(of:kind) { _,new in hub.pulls = [];hub.loadPulls(new) }
+            Picker("上游", selection: $kind) {
+                ForEach(HubKind.allCases, id: \.self) { item in Text(item.title).tag(item) }
+            }
+            .pickerStyle(.segmented)
+            .disabled(hub.busy)
+            .onChange(of: kind) { _, next in
+                pending = nil
+                hub.pulls = []
+                hub.loadPulls(next)
+            }
             Button("刷新请求") { hub.loadPulls(kind) }.disabled(hub.busy)
-            Link("在 GitHub 查看全部",destination:kind.url.appendingPathComponent("pulls"))
+            Link("在 GitHub 查看全部", destination: kind.url.appendingPathComponent("pulls"))
             Text("应用内展示最近 100 个打开的请求。合并前请核对变更与测试。审核期间若对方继续提交，会要求重新查看。")
                 .font(.footnote).foregroundStyle(.secondary)
-        }.onAppear { if !hub.busy { hub.pulls = [];hub.loadPulls(kind) } }
+        }
+        .onAppear {
+            if !hub.busy { hub.pulls = []; hub.loadPulls(kind) }
+        }
+    }
+
+    private var confirming: Binding<Bool> {
+        Binding(get: { pending != nil }, set: { if !$0 { pending = nil } })
+    }
+
+    private func confirmTitle(_ pr: GHPull) -> String {
+        let sha = String(pr.head.sha.prefix(9))
+        return "合并 #\(pr.number) · \(sha)"
+    }
+
+    private func requests(for target: GHRemote) -> some View {
+        let matches: [GHPull] = hub.pulls.filter { $0.base.repo?.id == target.upstream.id }
+        return ForEach(matches) { pr in
+            PullRequestSection(pr: pr, target: target, reviewed: $reviewed, pending: $pending)
+        }
+    }
+
+    var body: some View {
+        controls
         if let target = hub.remotes[kind] {
-            ForEach(hub.pulls.filter { $0.base.repo?.id == target.upstream.id }) { pr in
-                Section {
-                    Text("#\(pr.number) · "+pr.title).font(.headline)
-                    Text("@"+pr.user.login+" → "+pr.base.ref+" · "+String(pr.head.sha.prefix(9))).font(.caption)
-                    let url = kind.url.appendingPathComponent("pull/\(pr.number)/files")
-                    Link("查看 GitHub 文件差异",destination:url)
-                    if hub.identityIsOwner && pr.user.id != GitHubConfig.ownerID && pr.base.ref == target.upstream.default_branch && pr.draft != true {
-                        let key = "\(target.upstream.id)/\(pr.id)/"+pr.head.sha
-                        Toggle("我已核对本次提交的差异",isOn:Binding(get:{ reviewed.contains(key) },set:{ yes in
-                            if yes { reviewed.insert(key) } else { reviewed.remove(key) }
-                        }))
-                        Button("同意并合并") { pending = pr }.disabled(hub.busy || !reviewed.contains(key))
-                    }
+            requests(for: target)
+                .confirmationDialog("将审核过的提交合并到 \(kind.upstream)？",
+                                    isPresented: confirming, titleVisibility: .visible,
+                                    presenting: pending) { pr in
+                    Button(confirmTitle(pr)) { hub.merge(pr, into: target) }
                 }
-            }
-            .confirmationDialog("将审核过的提交合并到 "+kind.upstream+"？",
-                isPresented:Binding(get:{ pending != nil },set:{ if !$0 { pending = nil } }),
-                titleVisibility:.visible,presenting:pending) { pr in
-                    Button("合并 #\(pr.number) · "+String(pr.head.sha.prefix(9))) { hub.merge(pr,into:target) }
-            }
         }
     }
 }
