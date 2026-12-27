@@ -2,13 +2,63 @@ import SwiftUI
 import UniformTypeIdentifiers
 
 @main
-@MainActor struct ZhimaiApp: App {
-    @StateObject private var store = Workspace()
+@MainActor
+struct ZhimaiApp: App {
+    @StateObject private var launch = LibraryLaunch()
     @StateObject private var plan = PlanSession()
     @StateObject private var github = GitHubModel()
+
     var body: some Scene {
         WindowGroup {
-            Studio().environmentObject(store).environmentObject(plan).environmentObject(github)
+            Group {
+                if let store = launch.store {
+                    Studio()
+                        .environmentObject(store)
+                        .environmentObject(plan)
+                        .environmentObject(github)
+                } else if let error = launch.error {
+                    VStack(spacing: 16) {
+                        Label("无法打开本地知识库", systemImage: "folder.badge.questionmark")
+                            .font(.headline)
+                        Text(error).foregroundStyle(.secondary)
+                        Button("重新打开") { launch.open() }
+                            .buttonStyle(.borderedProminent)
+                    }
+                    .padding()
+                } else {
+                    ProgressView("正在打开本地知识库…")
+                }
+            }
+            .onAppear { launch.open() }
+        }
+    }
+}
+
+// 所有窗口共用一次启动，在显示首屏后异步读取历史版本。
+@MainActor
+private final class LibraryLaunch: ObservableObject {
+    @Published private(set) var store: Workspace?
+    @Published private(set) var error: String?
+    private var opening = false
+
+    func open() {
+        guard !opening, store == nil else { return }
+        opening = true
+        error = nil
+        Task {
+            defer { opening = false }
+            do {
+                let loaded = try await Task.detached(priority: .userInitiated) {
+                    let base = try FileManager.default.url(
+                        for: .applicationSupportDirectory, in: .userDomainMask,
+                        appropriateFor: nil, create: true
+                    )
+                    return try LibraryStartup.open(at: base.appendingPathComponent("Zhimai", isDirectory: true))
+                }.value
+                store = Workspace(loaded)
+            } catch {
+                self.error = error.localizedDescription
+            }
         }
     }
 }
@@ -48,30 +98,12 @@ struct Backup: FileDocument {
     private let storage: MarkdownStore
     var graph: NetworkGraph { timeline.head.graph }
     var selected: Vertex? { graph[selection] }
-    init() {
-        let base = FileManager.default.urls(for:.applicationSupportDirectory,in:.userDomainMask)[0]
-        let folder = base.appendingPathComponent("Zhimai",isDirectory:true)
-        let legacy = folder.appendingPathComponent("Library-v1.json")
-        var disk = MarkdownStore(directory:folder.appendingPathComponent("Notes",isDirectory:true))
-        var book = Timeline(graph:NetworkGraph())
-        var message = ""
-        do {
-            if disk.exists { book = try disk.read() }
-            else {
-                if FileManager.default.fileExists(atPath:legacy.path) {
-                    let previous = try JSONDecoder().decode(Timeline.self,from:Data(contentsOf:legacy))
-                    try previous.validate();book = previous
-                } else { book = Timeline(graph:NetworkGraph(),note:"空白知识库") }
-                try disk.write(book)
-            }
-        } catch {
-            disk = MarkdownStore(directory:folder.appendingPathComponent("Recovery-"+fresh(),isDirectory:true))
-            message = "读取或迁移失败，原始文件已保留。本次使用独立恢复目录，请在退出前导出备份。"+error.localizedDescription
-        }
-        storage = disk
-        timeline = book
-        warning = message
-        selection = book.head.graph["ex-example-angle"]?.id ?? book.head.graph.roots.first?.id ?? ""
+    init(_ loaded: LibraryStartup) {
+        storage = loaded.disk
+        timeline = loaded.book
+        warning = loaded.warning
+        let graph = loaded.book.head.graph
+        selection = graph["ex-example-angle"]?.id ?? graph.roots.first?.id ?? ""
     }
     func visit(_ id: String) {
         guard graph[id] != nil else { return }

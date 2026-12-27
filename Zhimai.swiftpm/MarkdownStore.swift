@@ -78,3 +78,38 @@ struct MarkdownStore {
         for entry in old where !live.contains(entry.file) { try? fm.removeItem(at:snapshot(entry.file)) }
     }
 }
+
+// 与 SwiftUI 分离，首次创建、旧版迁移、恢复与正常重启走同一条读取路径。
+struct LibraryStartup {
+    let disk: MarkdownStore
+    let book: Timeline
+    let warning: String
+
+    static func open(at folder: URL) throws -> LibraryStartup {
+        let manager = FileManager.default
+        let old = folder.appendingPathComponent("Library-v1.json")
+        let disk = MarkdownStore(directory: folder.appendingPathComponent("Notes", isDirectory: true))
+        let blank = Timeline(graph: NetworkGraph(), note: "空白知识库")
+        do {
+            if disk.exists {
+                return LibraryStartup(disk: disk, book: try disk.read(), warning: "")
+            }
+            let book: Timeline
+            if manager.fileExists(atPath: old.path) {
+                book = try JSONDecoder().decode(Timeline.self, from: Data(contentsOf: old))
+                try book.validate()
+            } else {
+                book = blank
+            }
+            try disk.write(book)
+            return LibraryStartup(disk: disk, book: book, warning: "")
+        } catch {
+            // 无法建立新目录时让界面提供重试，绝不把未落盘的结果当作已保存。
+            guard disk.exists || manager.fileExists(atPath: old.path) else { throw error }
+            let recovery = MarkdownStore(directory: folder.appendingPathComponent("Recovery-" + fresh(), isDirectory: true))
+            let notice = "原始文件已保留。当前使用独立恢复目录，退出前请导出备份。原因：" + error.localizedDescription
+            try recovery.write(blank)
+            return LibraryStartup(disk: recovery, book: blank, warning: notice)
+        }
+    }
+}
